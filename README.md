@@ -9,16 +9,18 @@ CueFlow combines an offline English teleprompter with a built-in Android camera.
 | Channel | Availability |
 | --- | --- |
 | Google Play | The store link will appear here when CueFlow is published. |
-| [GitHub Releases](https://github.com/manassinha09/cueflow-teleprompter/releases/latest) | Official signed [0.1.0 APK](https://github.com/manassinha09/cueflow-teleprompter/releases/download/v0.1.0/cueflow-0.1.0.apk) and [SHA-256 checksum](https://github.com/manassinha09/cueflow-teleprompter/releases/download/v0.1.0/cueflow-0.1.0.apk.sha256). |
+| [GitHub Releases](https://github.com/manassinha09/cueflow-teleprompter/releases/latest) | Download the signed APK and its SHA-256 checksum from the latest official release. |
 | [GitHub Actions](https://github.com/manassinha09/cueflow-teleprompter/actions/workflows/build-apk.yml) | Branch and PR builds provide `cueflow-preview-apk` for development. Matching version tags build, verify, and publish official signed releases. |
 
 Version **0.1.0** is the first official release (Android version code **2**). Older debug/preview builds use a different signing certificate and cannot be updated in place. Save any needed scripts/settings before removing a preview installation. Future official releases will use the same release key and support normal updates.
 
 ## What CueFlow can do
 
-- **Follow your script as you speak.** The prompter highlights the latest matched word, pauses when you pause, and handles repeated or skipped lines. Buttons and voice commands let you move two lines at a time.
+- **Sort your scripts.** Open **Scripts → Sort by** to order scripts by last edit or by name in either direction. CueFlow remembers your choice.
+- **Follow your script as you speak.** The prompter highlights the latest matched word and pauses when you pause. Set **Lines per tap** to move 1–10 displayed lines with the arrows or “scroll up” and “scroll down.” The default is two. Say “scroll five lines up” or “scroll down one line” for a different distance.
 - **Record at the quality your phone supports.** Choose from 4K (3840 × 2160), 2K (2560 × 1440), 1080p, or 720p, depending on the selected camera and available video encoder. 4K is capped at 30 fps; lower resolutions support up to 60 fps. Advertised 24 fps presets are also available.
-- **Frame your shot in portrait or landscape.** The full video frame stays visible behind the script and controls. Videos use H.264 or HEVC with AAC audio and are saved to `Movies/CueFlow`.
+- **Frame your shot in portrait or landscape.** A floating REC timer shows elapsed time in the preview. The video keeps its starting orientation and contains only the camera footage and audio.
+- **Find your takes by date.** Videos save to `Movies/CueFlow` or your selected folder. **Settings → Recording filename** offers date and start time (the default) or date and the first three words of the script title. Repeated takes gain a numbered suffix.
 
 ## Supported devices
 
@@ -85,12 +87,13 @@ Run `.\scripts\generate-speech-fixtures.ps1` with Windows PowerShell to generate
 | Test | What to run |
 | --- | --- |
 | `WhisperPerformanceTest` | Pass `benchmarkAudio` to measure Whisper decode performance. Import a Whisper model in CueFlow first. |
-| `SpeechNavigationTest` | Pass `benchmarkAudio` for script following or `commandAudioPath` for voice commands. For commands, `commandLines` accepts `2` or `-2` and defaults to `2`. |
+| `SpeechNavigationTest` | Pass `benchmarkAudio` for script following or `commandAudioPath` for voice commands. Set `commandLines` to the expected signed movement, e.g. `-5` for “scroll five lines up.” For a bare command, `defaultScrollLines` sets the configured step. Both arguments default to `2`. |
 | `FrontCamera4kTest#recordsFront4k30ThroughTheApp` | Checks a front-camera 4K30 clip on the Pixel 8 Pro (API 35 or later). Pass `benchmarkAudio` and import a Whisper model to benchmark decoding during recording. |
 | `FrontCamera4kTest#recordsAdvertisedMaximumThroughTheApp` | Pass `-e compatCamera front` or `-e compatCamera back` to check consecutive takes at the highest supported resolution. Add `-e compatMaximum fps` to test the highest frame rate instead, or `-e compatQuality 4K -e compatFps 30` to require an exact preset. Checks menu selection, audio, measured frame rate, decoding, and preview recovery. Close other camera apps first. |
 | `CameraCapabilitiesTest#reportCameraCapabilities` | Logs public camera IDs, physical lenses, stream sizes and durations, frame-rate ranges, recording profiles, Motorola video configurations, and hardware encoder limits. |
 | Generic discovery regression | Add `-e compatGenericDiscovery true` to `recordsAdvertisedMaximumThroughTheApp` to omit vendor metadata and recording profiles, bypass cached results, and discover modes from actual encoded frames. `-e compatAbsentFps 60` also verifies rejection of false 60 fps support. |
 | `FrontCamera4kTest#cameraDiscoverySurvivesActivityRecreation` | Clears only the capability-check cache, recreates the activity during detection, then verifies recovery and another cached restart. |
+| `FrontCamera4kTest#rotatingAndBackgroundingTakePreservesTimerAndCustomFolderClip` | Changes the filename and scroll settings, rotates a take, and backgrounds the app. Verifies the saved orientation, playback, Unicode filename, and collision suffix in a temporary Movies subfolder. |
 | `ReleaseSmokeTest#recordsWithBundledSpeechAndDecodesTheSavedVideo` | Pass `-e releaseSmoke true` on a clean test device with the official APK and a test APK signed with the same certificate. Checks bundled Zipformer, video/audio recording, decoding, and activity recreation against the signed release. |
 | `CameraCapabilitiesTest#probeExplicitRecordingMode` | Opt-in diagnostic: pass `-e probeCamera 1 -e probeQuality 4K -e probeFps 30` to test a mode even if absent from standard metadata. Measures delivered frames; accepting a session or declaring an encoder frame rate alone does not prove support. Does not save a recording. |
 | `PrompterScrollTest` | Checks that the final line reaches the reading edge and that manual rewind is retained in both viewport sizes. |

@@ -28,6 +28,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.provider.MediaStore
+import android.provider.DocumentsContract
 import android.view.Surface
 import android.view.ViewGroup
 import android.view.InputDevice
@@ -55,6 +56,86 @@ import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class FrontCamera4kTest {
+
+    @Test
+    fun rotatingAndBackgroundingTakePreservesTimerAndCustomFolderClip() {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val context = instrument.targetContext
+        val resolver = context.contentResolver
+        val preferences = context.getSharedPreferences("prompter", 0)
+        val keys = listOf("recording_folder_uri", "recording_folder_name", "latest_recording_uri",
+            "recording_name", "script_library", "orientation", "scroll_lines")
+        val original = preferences.all
+        val authority = "com.android.externalstorage.documents"
+        val folderLabel = "CueFlow-test-${java.util.UUID.randomUUID()}"
+        val movies = DocumentsContract.buildDocumentUri(authority, "primary:Movies")
+        instrument.uiAutomation.adoptShellPermissionIdentity(android.Manifest.permission.MANAGE_DOCUMENTS)
+        var folder: android.net.Uri? = null
+        try {
+            folder = checkNotNull(DocumentsContract.createDocument(resolver, movies,
+                DocumentsContract.Document.MIME_TYPE_DIR, folderLabel))
+            val tree = DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getDocumentId(folder))
+            val script = SavedScript("qa", "नमस्ते Camera Test take", (1..25).joinToString("\n\n") { "Line $it." })
+            ScriptLibrary(listOf(script), script.id).save(preferences)
+            preferences.edit().putString("recording_folder_uri", tree.toString()).putString("recording_folder_name", folderLabel)
+                .putInt("orientation", ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)
+                .remove("recording_name").remove("scroll_lines").remove("latest_recording_uri").commit()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                waitForControl("Start recording", timeoutMillis = 90_000)
+                clickControl("Settings")
+                clickControl("Recording filename")
+                clickControl("Date + script title")
+                clickControl("Lines per tap")
+                clickControl("5 lines")
+                clickControl("Done")
+                scenario.recreate()
+                clickControl("Scroll down 5 lines")
+                clickControl("Scroll up 5 lines")
+                clickControl("Start recording")
+                waitForControl("REC 00:01")
+                scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+                waitForControl("REC 00:03")
+                scenario.onActivity { assertEquals(Configuration.ORIENTATION_LANDSCAPE, it.resources.configuration.orientation) }
+                scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+                val deadline = SystemClock.elapsedRealtime() + 20_000
+                while (!preferences.contains("latest_recording_uri") && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+                val uri = android.net.Uri.parse(checkNotNull(preferences.getString("latest_recording_uri", null)))
+                assertEquals(authority, uri.authority)
+                val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val name = resolver.query(uri, columns, null, null, null)!!.use { check(it.moveToFirst()); it.getString(0) }
+                assertTrue(name, name.endsWith("_नमस्ते-camera-test.mp4"))
+                MediaMetadataRetriever().use { media ->
+                    media.setDataSource(context, uri)
+                    val rotation = media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                    assertTrue("A portrait take should retain portrait rotation: $rotation", rotation in listOf("90", "270"))
+                    checkNotNull(media.getFrameAtTime(1_000_000)).recycle()
+                }
+                val copy = RecordingFolder(tree, folderLabel).copyRecording(resolver, uri, name)
+                resolver.query(copy, columns, null, null, null)!!.use {
+                    check(it.moveToFirst())
+                    assertEquals(name.removeSuffix(".mp4") + "-2.mp4", it.getString(0))
+                }
+                scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                waitForControl("Start recording")
+                assertTrue(findControl("REC ", partial = true) == null)
+            }
+        } finally {
+            try {
+                preferences.edit().apply {
+                    keys.forEach { key ->
+                        when (val value = original[key]) {
+                            is Int -> putInt(key, value)
+                            is String -> putString(key, value)
+                            else -> remove(key)
+                        }
+                    }
+                }.commit()
+                folder?.let { DocumentsContract.deleteDocument(resolver, it) }
+            } finally {
+                instrument.uiAutomation.dropShellPermissionIdentity()
+            }
+        }
+    }
 
     @Test
     fun cameraDiscoverySurvivesActivityRecreation() {
@@ -140,12 +221,15 @@ class FrontCamera4kTest {
         val preferences = context.getSharedPreferences("prompter", 0)
         val original = preferences.all
         val keys = listOf("front", "video_width", "video_height", "video_fps", "latest_recording_uri",
-            "recording_folder_uri", "recording_folder_name", "sherpa_model", "imported_model")
+            "recording_folder_uri", "recording_folder_name", "sherpa_model", "imported_model", "recording_name", "script_library")
         val recordedUris = mutableListOf<android.net.Uri>()
         try {
+            val title = "Take ${java.util.UUID.randomUUID().toString().take(8)} verification clip"
+            ScriptLibrary(listOf(SavedScript("test", title, "Read this sentence.")), "test").save(preferences)
             preferences.edit().putBoolean("front", facing == CameraCharacteristics.LENS_FACING_FRONT)
                 .putInt("video_width", maximum.width).putInt("video_height", maximum.height)
                 .putInt("video_fps", maximum.fps).putBoolean("sherpa_model", true).putBoolean("imported_model", false)
+                .putString("recording_name", RecordingNameStyle.SCRIPT_TITLE.name)
                 .remove("latest_recording_uri").remove("recording_folder_uri").remove("recording_folder_name").commit()
             ActivityScenario.launch(MainActivity::class.java).use {
                 waitForControl("Start recording", timeoutMillis = 90_000)
@@ -156,14 +240,25 @@ class FrontCamera4kTest {
                 clickControl("Done")
                 repeat(2) {
                     clickControl("Start recording")
+                    waitForControl("REC 00:00")
                     waitForControl("Listening · Zipformer", partial = true)
-                    Thread.sleep(3_000)
+                    val timer = waitForControl("REC 00:03")
                     clickControl("Stop recording")
                     val retryAppeared = waitForPreviewAfterStop()
                     waitForControl("Video saved", partial = true)
                     val uri = android.net.Uri.parse(checkNotNull(preferences.getString("latest_recording_uri", null)))
                     assertTrue("Each take should save a new clip.", uri !in recordedUris)
                     recordedUris += uri
+                    assertTrue(findControl("REC ", partial = true) == null)
+                    val suffix = if (it == 0) "" else "-2"
+                    context.contentResolver.query(uri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.DURATION),
+                        null, null, null)!!.use { cursor ->
+                        check(cursor.moveToFirst())
+                        val name = cursor.getString(0)
+                        assertTrue("Unexpected filename: $name", name.endsWith("_${title.substringBeforeLast(' ').lowercase().replace(' ', '-')}$suffix.mp4"))
+                        val shownMs = timer.text.toString().substringAfterLast(':').toLong() * 1000
+                        assertTrue("Timer disagrees with clip duration ${cursor.getLong(1)}", abs(cursor.getLong(1) - shownMs) <= 1000)
+                    }
                     assertTrue("Retry should stay hidden while the preview recovers.", !retryAppeared)
                     assertTrue("Preview should recover after the take.", findControl("Camera error (4)") == null)
                 }
@@ -300,7 +395,7 @@ class FrontCamera4kTest {
         val original = preferences.all
         val changedKeys = listOf("front", "video_width", "video_height", "video_fps", "orientation",
             "recording_folder_uri", "recording_folder_name", "latest_recording_uri", "sherpa_model", "imported_model",
-            "script_library")
+            "script_library", "recording_name", "scroll_lines")
         val args = InstrumentationRegistry.getArguments()
         val benchmark = args.getString("benchmarkAudio") != null
         val useSherpa = !benchmark && args.getString("speechEngine") != "whisper"
@@ -317,8 +412,8 @@ class FrontCamera4kTest {
             .putString("latest_recording_uri", missingVideo.toString())
             .putBoolean("imported_model", !useSherpa)
             .putBoolean("sherpa_model", false)
+            .remove("recording_name").remove("scroll_lines")
             .remove("recording_folder_uri").remove("recording_folder_name").commit()
-        val startedAt = System.currentTimeMillis()
         var recordedUri: android.net.Uri? = null
         var expectedRotation: Int? = null
         try {
@@ -399,7 +494,7 @@ class FrontCamera4kTest {
                     }
                     assertTrue("Changing orientation must not show the model loading screen.",
                         findControl("Loading speech model…") == null)
-                    val prompter = Rect().also { waitForControl("Scroll down two lines").getBoundsInScreen(it) }
+                    val prompter = Rect().also { waitForControl("Scroll down 2 lines").getBoundsInScreen(it) }
                     val record = Rect().also { waitForControl("Start recording").getBoundsInScreen(it) }
                     scenario.onActivity { activity ->
                         val cutout = checkNotNull(activity.window.decorView.rootWindowInsets?.displayCutout)
@@ -461,17 +556,12 @@ class FrontCamera4kTest {
                 else clickControl("Stop recording")
                 val retryAppeared = waitForPreviewAfterStop()
                 waitForControl("Video saved")
-                val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                recordedUri = context.contentResolver.query(
-                    collection, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME),
-                    "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ? AND ${MediaStore.Video.Media.DATE_ADDED} >= ?",
-                    arrayOf("CueFlow-%.mp4", (startedAt / 1000).toString()),
-                    "${MediaStore.Video.Media._ID} DESC",
-                )!!.use { cursor ->
-                    check(cursor.moveToFirst()) { "No test recording was saved." }
-                    val createdAt = cursor.getString(1).removePrefix("CueFlow-").removeSuffix(".mp4").toLong()
-                    check(createdAt >= startedAt) { "Found a recording from before this test." }
-                    ContentUris.withAppendedId(collection, cursor.getLong(0))
+                val savedUri = android.net.Uri.parse(checkNotNull(preferences.getString("latest_recording_uri", null)))
+                check(savedUri != missingVideo)
+                recordedUri = savedUri
+                context.contentResolver.query(savedUri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME), null, null, null)!!.use { cursor ->
+                    check(cursor.moveToFirst())
+                    assertTrue(cursor.getString(0).matches(Regex("""\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(-\d+)?\.mp4""")))
                 }
                 assertTrue("Retry should stay hidden while the preview recovers.", !retryAppeared)
                 assertTrue("A saved recording should have a playable thumbnail.", clickableControl("Open latest recording") != null)

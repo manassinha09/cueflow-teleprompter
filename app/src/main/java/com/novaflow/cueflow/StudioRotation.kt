@@ -57,7 +57,7 @@ internal fun ComponentActivity.rememberStudioRotation(
     viewport: IntSize,
     orientation: Int,
     resumed: Boolean,
-    idle: Boolean,
+    canRotate: Boolean,
     settingsOpen: Boolean,
 ): StudioRotation {
     val motion = remember { StudioRotation(rotation) }
@@ -81,16 +81,16 @@ internal fun ComponentActivity.rememberStudioRotation(
     val currentOrientation by rememberUpdatedState(orientation)
     val currentRotation by rememberUpdatedState(rotation)
     val currentLandscape by rememberUpdatedState(landscape)
-    val currentIdle by rememberUpdatedState(idle)
+    val rotationAllowed by rememberUpdatedState(canRotate)
     val currentManaged by rememberUpdatedState(managed)
 
     DisposableEffect(Unit) {
         onDispose {
-            if (motion.managed && currentIdle) requestedOrientation = currentOrientation
+            if (motion.managed && rotationAllowed) requestedOrientation = currentOrientation
         }
     }
-    LaunchedEffect(managed, idle) {
-        if (idle && !motion.turning) {
+    LaunchedEffect(managed, canRotate) {
+        if (canRotate && !motion.turning) {
             if (managed) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
             else if (motion.managed) requestedOrientation = currentOrientation
         }
@@ -110,13 +110,13 @@ internal fun ComponentActivity.rememberStudioRotation(
     }
     val target = motion.sensorTarget
     var lastSensorTurn by remember { mutableStateOf<Pair<Int, Int>?>(null) }
-    LaunchedEffect(target, managed, idle, settingsOpen, motion.turn, orientation, rotation) {
+    LaunchedEffect(target, managed, canRotate, settingsOpen, motion.turn, orientation, rotation) {
         if (target == null || target == rotation) {
             lastSensorTurn = null
             return@LaunchedEffect
         }
         val direction = rotation to target
-        if (!managed || !idle || settingsOpen || motion.turning || direction == lastSensorTurn ||
+        if (!managed || !canRotate || settingsOpen || motion.turning || direction == lastSensorTurn ||
             requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_LOCKED) return@LaunchedEffect
         val permitted = when (orientation) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT -> target % 2 == 0
@@ -143,8 +143,8 @@ internal fun ComponentActivity.rememberStudioRotation(
     val turn = motion.turn
     LaunchedEffect(turn, resumed) {
         if (turn == null) return@LaunchedEffect
-        if (!resumed || !currentIdle || (turn.targetRotation != null && !currentManaged)) {
-            if (currentIdle) requestedOrientation = currentOrientation
+        if (!resumed || !rotationAllowed || (turn.targetRotation != null && !currentManaged)) {
+            if (rotationAllowed) requestedOrientation = currentOrientation
             motion.opacity.snapTo(1f)
             motion.finish()
             return@LaunchedEffect

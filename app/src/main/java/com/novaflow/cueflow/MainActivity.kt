@@ -70,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -118,6 +119,7 @@ import com.novaflow.cueflow.ui.theme.StudioColors
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
@@ -233,8 +235,19 @@ class MainActivity : ComponentActivity() {
         val preferences = remember { getSharedPreferences("prompter", MODE_PRIVATE) }
         val landscape = viewport.width > viewport.height
         var library by remember { mutableStateOf(ScriptLibrary.load(preferences, DEFAULT_SCRIPT)) }
+        var scriptSort by remember {
+            val saved = preferences.getString("script_sort", null)
+            mutableStateOf(ScriptSort.entries.firstOrNull { it.name == saved } ?: ScriptSort.RECENT_FIRST)
+        }
         var showScripts by rememberSaveable { mutableStateOf(false) }
         var fontSize by remember { mutableIntStateOf(preferences.getInt("font", 26)) }
+        var linesPerTap by remember {
+            mutableIntStateOf(preferences.getInt("scroll_lines", DEFAULT_SCROLL_LINES).coerceIn(tapLineRange))
+        }
+        var nameStyle by remember {
+            mutableStateOf(RecordingNameStyle.entries.firstOrNull { it.name == preferences.getString("recording_name", null) }
+                ?: RecordingNameStyle.START_TIME)
+        }
         var opacityOverride by remember {
             mutableStateOf(preferences.getInt("prompter_opacity", -1).takeIf { it in 0..100 })
         }
@@ -249,6 +262,7 @@ class MainActivity : ComponentActivity() {
         var modes by remember { mutableStateOf(emptyList<VideoMode>()) }
         var mode by remember { mutableStateOf<VideoMode?>(null) }
         var phase by remember { mutableStateOf(TakePhase.IDLE) }
+        var captureStartNs by remember { mutableLongStateOf(0L) }
         var continuedWithoutSpeech by remember { mutableStateOf(false) }
         var spokenOffset by remember { mutableStateOf<Int?>(0) }
         var manualOffset by remember { mutableStateOf<Int?>(null) }
@@ -383,6 +397,11 @@ class MainActivity : ComponentActivity() {
         if (showScripts) {
             ScriptsScreen(
                 library,
+                sort = scriptSort,
+                onSortChange = {
+                    scriptSort = it
+                    preferences.edit().putString("script_sort", it.name).apply()
+                },
                 onChange = { updated ->
                     updated.save(preferences)
                     library = updated
@@ -468,7 +487,13 @@ class MainActivity : ComponentActivity() {
                         camera.resume()
                         previewRefresh++
                     }
-                    Lifecycle.Event.ON_PAUSE -> camera.suspendCamera()
+                    Lifecycle.Event.ON_PAUSE -> {
+                        if (phase == TakePhase.RECORDING) {
+                            phase = TakePhase.FINALIZING
+                            status = "Saving video…"
+                        }
+                        camera.suspendCamera()
+                    }
                     else -> Unit
                 }
             }
@@ -483,7 +508,8 @@ class MainActivity : ComponentActivity() {
         }
 
         val rotation = displayRotation()
-        val rotationMotion = rememberStudioRotation(rotation, viewport, orientation, resumed, idle, settings)
+        val canRotate = idle || phase == TakePhase.RECORDING
+        val rotationMotion = rememberStudioRotation(rotation, viewport, orientation, resumed, canRotate, settings)
         val recordEnabled = (idle && ready && mode != null && !preparingSpeech) || phase == TakePhase.RECORDING
         val recordAction: () -> Unit = {
             if (phase == TakePhase.RECORDING) {
@@ -512,35 +538,44 @@ class MainActivity : ComponentActivity() {
                             { if (speechTake == takeGeneration) scrollCommands.trySend(PrompterScroll(it, fromSpeech = true)) },
                             useSherpa = useSherpaModel,
                             preparedModel = speechModel,
+                            defaultScrollLines = linesPerTap,
                         ).apply { manualOffset?.let(::seekTo) }
                     } else null
                     activeFollower = follower
                     var recordedMode = selected
-                    camera.record(selected, follower, recordingFolder, microphoneInput, onStarted = {
-                        recordedMode = it
-                        mode = it
-                        phase = TakePhase.RECORDING
-                        status = if (it == selected) "Recording" else "Recording at $it"
-                    }, onMicrophoneRoute = {
-                        microphoneRoute = it
-                    }, onMicrophoneInterrupted = {
-                        phase = TakePhase.FINALIZING
-                        status = "Mic interrupted. Saving video…"
-                    }, onFinished = { result ->
-                        phase = TakePhase.IDLE
-                        activeFollower = null
-                        result.onSuccess { take ->
-                            preferences.edit().putString("latest_recording_uri", take.uri.toString()).apply()
-                            savedVideo = take.uri
-                            status = buildString {
-                                if (take.microphoneInterrupted) append("Mic interrupted. ")
-                                if (take.usedFallback) append("Folder unavailable. ")
-                                append("Video saved")
-                                if (recordedMode != selected) append(" · $recordedMode")
-                            }
-                        }.onFailure { status = it.message ?: "Recording failed." }
-                        requestedOrientation = if (rotationMotion.managed) ActivityInfo.SCREEN_ORIENTATION_LOCKED else orientation
-                    })
+                    camera.record(
+                        selected, follower, recordingFolder, microphoneInput, nameStyle, library.selected?.title,
+                        onStarted = { actualMode, startNs ->
+                            recordedMode = actualMode
+                            mode = actualMode
+                            captureStartNs = startNs
+                            phase = TakePhase.RECORDING
+                            if (!rotationMotion.managed) requestedOrientation = orientation
+                            status = if (actualMode == selected) "Recording" else "Recording at $actualMode"
+                        },
+                        onMicrophoneRoute = {
+                            microphoneRoute = it
+                        },
+                        onMicrophoneInterrupted = {
+                            phase = TakePhase.FINALIZING
+                            status = "Mic interrupted. Saving video…"
+                        },
+                        onFinished = { result ->
+                            phase = TakePhase.IDLE
+                            activeFollower = null
+                            result.onSuccess { take ->
+                                preferences.edit().putString("latest_recording_uri", take.uri.toString()).apply()
+                                savedVideo = take.uri
+                                status = buildString {
+                                    if (take.microphoneInterrupted) append("Mic interrupted. ")
+                                    if (take.usedFallback) append("Folder unavailable. ")
+                                    append("Video saved")
+                                    if (recordedMode != selected) append(" · $recordedMode")
+                                }
+                            }.onFailure { status = it.message ?: "Recording failed." }
+                            requestedOrientation = if (rotationMotion.managed) ActivityInfo.SCREEN_ORIENTATION_LOCKED else orientation
+                        },
+                    )
                 }
             }
         }
@@ -693,6 +728,7 @@ class MainActivity : ComponentActivity() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (recording) RecordingTimer(captureStartNs)
                 recordingStatus()
                 if (idle && (cameraFailure != null || (ready && mode == null))) {
                     FilledTonalButton(onClick = retryCamera) { Text("Retry") }
@@ -740,6 +776,7 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth(if (landscape) 0.5f else 1f).then(overlayFade),
                         scrollCommands, seekScript, iconModifier = iconMotion,
                         title = library.selected?.title,
+                        linesPerTap = linesPerTap,
                     )
                 }
                 val dockAlignment = when {
@@ -857,6 +894,15 @@ class MainActivity : ComponentActivity() {
                     folderMessage?.let {
                         Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
                     }
+                    SettingPickerRow("Recording filename", nameStyle.label) { dismiss ->
+                        RecordingNameStyle.entries.forEach { style ->
+                            DropdownMenuItem(text = { Text(style.label) }, onClick = {
+                                nameStyle = style
+                                preferences.edit().putString("recording_name", style.name).apply()
+                                dismiss()
+                            })
+                        }
+                    }
                     SettingPickerRow(
                         title = "Orientation",
                         value = orientations.firstOrNull { it.first == orientation }?.second ?: "Auto",
@@ -873,6 +919,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 SettingsGroup("Teleprompter") {
+                    SettingPickerRow("Lines per tap", lineCountLabel(linesPerTap), detail = "Also used for “scroll up” and “scroll down”") { dismiss ->
+                        tapLineRange.forEach { count ->
+                            DropdownMenuItem(text = { Text(lineCountLabel(count)) }, onClick = {
+                                linesPerTap = count
+                                preferences.edit().putInt("scroll_lines", count).apply()
+                                dismiss()
+                            })
+                        }
+                    }
                     SettingRow("Font size") {
                         FilledTonalButton(onClick = {
                             fontSize = (fontSize - 2).coerceAtLeast(14)
@@ -1153,6 +1208,7 @@ internal fun Prompter(
     scroll: ScrollState = rememberScrollState(),
     iconModifier: Modifier = Modifier,
     title: String? = null,
+    linesPerTap: Int = DEFAULT_SCROLL_LINES,
 ) {
     if (script.isEmpty()) return
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -1186,7 +1242,7 @@ internal fun Prompter(
             val current = layout ?: continue
             // Scroll positions use integer pixels while line tops can be fractional.
             val currentLine = current.getLineForVerticalPosition(scroll.value + 1f)
-            val targetLine = (currentLine + command.lines).coerceIn(0, current.lineCount - 1)
+            val targetLine = (currentLine.toLong() + command.lines).coerceIn(0L, current.lineCount - 1L).toInt()
             val top = current.getLineTop(targetLine).coerceIn(0f, scroll.maxValue.toFloat())
             seek(current.getLineStart(current.getLineForVerticalPosition(top)), command.fromSpeech)
             scroll.animateScrollTo(top.roundToInt())
@@ -1283,15 +1339,35 @@ internal fun Prompter(
                     )
                 }
             }
-            OverlayControl(R.drawable.ic_scroll_up, "Scroll up two lines", scroll.canScrollBackward, iconModifier) {
-                scrollCommands.trySend(PrompterScroll(-2))
+            OverlayControl(R.drawable.ic_scroll_up, "Scroll up ${lineCountLabel(linesPerTap)}", scroll.canScrollBackward, iconModifier) {
+                scrollCommands.trySend(PrompterScroll(-linesPerTap))
             }
-            OverlayControl(R.drawable.ic_scroll_down, "Scroll down two lines", scroll.canScrollForward, iconModifier) {
-                scrollCommands.trySend(PrompterScroll(2))
+            OverlayControl(R.drawable.ic_scroll_down, "Scroll down ${lineCountLabel(linesPerTap)}", scroll.canScrollForward, iconModifier) {
+                scrollCommands.trySend(PrompterScroll(linesPerTap))
             }
         }
     }
 }
 
 internal data class PrompterScroll(val lines: Int, val fromSpeech: Boolean = false)
+
+@Composable
+private fun RecordingTimer(startNs: Long) {
+    val seconds by produceState(0L, startNs) {
+        while (true) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+            value = elapsedMs / 1_000
+            delay(1_000 - elapsedMs % 1_000)
+        }
+    }
+    Row(
+        Modifier.background(Color.Black.copy(alpha = 0.8f), CircleShape).padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.size(7.dp).background(Color(0xFFFF5959), CircleShape))
+        Text(String.format(Locale.ROOT, "REC %02d:%02d", seconds / 60, seconds % 60),
+            color = Color.White, style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"))
+    }
+}
 private data class ReadingPosition(val offset: Int, val scrollY: Int)

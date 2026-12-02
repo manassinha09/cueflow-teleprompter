@@ -85,7 +85,8 @@ class SpeechNavigationTest {
             commands.add(it)
             received.countDown()
             follower.seekTo(0, preserveAudio = true)
-        }, hypotheses::add, useSherpa = useSherpa)
+        }, hypotheses::add, useSherpa = useSherpa,
+            defaultScrollLines = InstrumentationRegistry.getArguments().getString("defaultScrollLines")?.toInt() ?: DEFAULT_SCROLL_LINES)
         follower.start()
         try {
             assertTrue("The speech model should load before feeding the fixture.", ready.await(15, TimeUnit.SECONDS))
@@ -95,7 +96,7 @@ class SpeechNavigationTest {
             }
             received.await(8, TimeUnit.SECONDS)
             Thread.sleep(1_000)
-            assertEquals("Each utterance should produce exactly one two-line movement. Fixture hypotheses: $hypotheses",
+            assertEquals("Each utterance should produce one movement. Fixture hypotheses: $hypotheses",
                 listOf(expected, expected), commands.toList())
         } finally {
             follower.stop()

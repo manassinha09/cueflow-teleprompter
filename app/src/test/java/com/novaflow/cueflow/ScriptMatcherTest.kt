@@ -152,6 +152,14 @@ class ScriptMatcherTest {
         assertEquals(2, scrollCommandLines("Scroll down two lines. Scroll down two"))
         assertNull(scrollCommandLines("Let's scroll through this text"))
         assertNull(scrollCommandLines("Scroll up to find the answer"))
-        assertNull(scrollCommandLines("scroll down three lines"))
+        assertEquals(3, scrollCommandLines("scroll down three lines"))
+        assertEquals(-5, scrollCommandLines("scroll five lines up", defaultLines = 3))
+        assertEquals(-5, scrollCommandLines("scroll up 5 lines"))
+        assertEquals(1, scrollCommandLines("scroll down one line"))
+        assertEquals(-21, scrollCommandLines("scroll twenty-one lines up"))
+        assertEquals(6, scrollCommandLines("scroll down", defaultLines = 6))
+        assertNull(scrollCommandLines("scroll down", allowShort = false))
+        assertNull(scrollCommandLines("scroll up zero lines"))
+        assertNull(scrollCommandLines("scroll down 9999999999999 lines"))
     }
 }

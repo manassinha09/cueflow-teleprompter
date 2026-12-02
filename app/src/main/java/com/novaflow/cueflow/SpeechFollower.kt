@@ -23,22 +23,44 @@ internal class WhisperEngine {
     }
 }
 
-internal fun scrollCommandLines(transcript: String, allowShort: Boolean = true): Int? {
-    val normalized = transcript.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), " ").trim()
-    val match = SCROLL_COMMAND.find(normalized)
-        ?: SCROLLED_COMMAND.matchEntire(normalized)
-        ?: (if (allowShort) SHORT_SCROLL_COMMAND.find(normalized) else null)
-        ?: return null
-    val direction = match.groupValues[1].ifEmpty { match.groupValues[2] }
-    return if (direction == "up") -2 else 2
+internal const val DEFAULT_SCROLL_LINES = 2
+internal val tapLineRange = 1..10
+private val spokenCounts = buildMap {
+    val units = "one two three four five six seven eight nine".split(" ")
+    units.forEachIndexed { index, word -> put(word, index + 1) }
+    "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ")
+        .forEachIndexed { index, word -> put(word, index + 10) }
+    "twenty thirty forty fifty sixty seventy eighty ninety".split(" ").forEachIndexed { index, tens ->
+        val value = (index + 2) * 10
+        put(tens, value)
+        units.forEachIndexed { digit, unit -> put("$tens $unit", value + digit + 1) }
+    }
+    // Common Whisper transcriptions of “two”.
+    put("to", 2)
+    put("too", 2)
 }
 
-// Whisper sometimes writes the homophones "to"/"too" for "two". Accept these only
-// inside the complete navigation phrase, never in general script normalization.
-private val SCROLL_COMMAND = Regex("\\bscroll (?:(up|down) (?:two|2|to|too) lines?|(?:two|2|to|too) lines? (up|down))\\b")
+internal fun lineCountLabel(count: Int) = if (count == 1) "1 line" else "$count lines"
+
+internal fun scrollCommandLines(transcript: String, allowShort: Boolean = true, defaultLines: Int = DEFAULT_SCROLL_LINES): Int? {
+    val normalized = transcript.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), " ").trim()
+    val full = SCROLL_COMMAND.find(normalized) ?: SCROLLED_COMMAND.matchEntire(normalized)
+    if (full != null) {
+        val (firstDirection, firstCount, lastCount, lastDirection) = full.destructured
+        val countText = firstCount.ifEmpty { lastCount }
+        val count = countText.toIntOrNull()?.takeIf { it > 0 } ?: spokenCounts[countText] ?: return null
+        return if (firstDirection == "up" || lastDirection == "up") -count else count
+    }
+    val short = if (allowShort) SHORT_SCROLL_COMMAND.find(normalized) else null
+    return short?.let { if (it.groupValues[1] == "up") -defaultLines else defaultLines }
+}
+
+private const val COUNT = "([0-9]+|[a-z]+(?: [a-z]+)?)"
+private const val SCROLL_ARGUMENTS = "(?:(up|down) $COUNT lines?|$COUNT lines? (up|down))"
+private val SCROLL_COMMAND = Regex("\\bscroll $SCROLL_ARGUMENTS\\b")
 // Only accept the inflected form as a standalone command, so narration like
 // "I scrolled down two lines" does not become a navigation action.
-private val SCROLLED_COMMAND = Regex("scrolled (up|down) (?:two|2|to|too) lines?")
+private val SCROLLED_COMMAND = Regex("scrolled $SCROLL_ARGUMENTS")
 private val SHORT_SCROLL_COMMAND = Regex("\\bscroll (up|down)$")
 
 internal class SpeechFollower(
@@ -51,6 +73,7 @@ internal class SpeechFollower(
     private val onRecognition: ((String) -> Unit)? = null,
     private val useSherpa: Boolean = true,
     private val preparedModel: SpeechModelLoader? = null,
+    private val defaultScrollLines: Int = DEFAULT_SCROLL_LINES,
 ) {
     private val matcher = ScriptMatcher(script)
     private val diagnostics = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -137,6 +160,7 @@ internal class SpeechFollower(
     private fun followWhisper(model: LoadedSpeechModel.Whisper) {
         status("Listening · ${model.name}")
         var last = 0L
+        var pendingShortRevision: Int? = null
         while (!stopped) {
             val window = snapshot(last)
             if (window == null) {
@@ -148,15 +172,24 @@ internal class SpeechFollower(
             // so the end of an utterance is still decoded.
             val recent = minOf(window.end - last, audio.size.toLong()).toInt()
             last = window.end
-            var energy = 0.0
-            for (i in audio.size - recent until audio.size) energy += audio[i] * audio[i]
-            if (sqrt(energy / recent) < 0.003) continue
+            fun quietTail(count: Int): Boolean {
+                var energy = 0.0
+                for (i in audio.size - count until audio.size) energy += audio[i] * audio[i]
+                return sqrt(energy / count) < 0.003
+            }
+            if (quietTail(recent) && pendingShortRevision != window.revision) continue
             val start = System.nanoTime()
             val threads = if (android.os.Build.VERSION.SDK_INT >= 29 &&
                 power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE) 2 else 3
             val transcript = checkNotNull(model.engine.decode(model.handle, audio, threads)) { "Whisper decoding failed." }
             val elapsedMs = (System.nanoTime() - start) / 1_000_000
-            if (!publish(window, transcript.toString(Charsets.UTF_8), elapsedMs)) {
+            val text = transcript.toString(Charsets.UTF_8)
+            // “Scroll up” can be the beginning of “scroll up five lines.” Whisper has no
+            // endpoint event, so revisit that short hypothesis after a quarter-second of quiet.
+            val allowShort = quietTail(minOf(audio.size, 4_000))
+            pendingShortRevision = if (!allowShort && scrollCommandLines(text) != null &&
+                scrollCommandLines(text, allowShort = false) == null) window.revision else null
+            if (!publish(window, text, elapsedMs, allowShortCommand = allowShort)) {
                 last = synchronized(this) { audioStart }
             }
         }
@@ -229,7 +262,7 @@ internal class SpeechFollower(
     ): Boolean {
         if (window.revision != revision || stopped) return false
         onRecognition?.invoke(text)
-        val lines = if (window.endOfInput) null else scrollCommandLines(text, allowShortCommand)
+        val lines = if (window.endOfInput) null else scrollCommandLines(text, allowShortCommand, defaultScrollLines)
         val offset = if (lines == null) matcher.advance(text, finalized) else null
         if (lines != null) resetAudioWindow(window.end)
         val resultRevision = revision
@@ -240,7 +273,8 @@ internal class SpeechFollower(
             if (!stopped && revision == resultRevision) {
                 if (lines != null) {
                     onScroll(lines)
-                    onStatus(if (lines < 0) "Scrolled up two lines" else "Scrolled down two lines")
+                    val direction = if (lines < 0) "up" else "down"
+                    onStatus("Scrolled $direction ${lineCountLabel(kotlin.math.abs(lines))}")
                 } else {
                     if (offset != null) onMatch(offset)
                     val engine = if (useSherpa) "Zipformer" else "Whisper"

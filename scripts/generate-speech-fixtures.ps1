@@ -7,6 +7,9 @@ New-Item -ItemType Directory -Force -Path $cueRoot | Out-Null
 $cuePhrases = @{
     'benchmark' = 'Welcome to our camera test. The script should move as you read aloud. Take a short pause before continuing. When you are ready, stop recording and play back the saved video.'
     'scroll-up' = 'Scroll up two lines.'
+    'scroll-five-up' = 'Scroll five lines up.'
+    'scroll-up-five' = 'Scroll up five lines.'
+    'scroll-up-default' = 'Scroll up.'
     'scroll-down' = 'Scroll down two lines.'
 }
 foreach ($cueEntry in $cuePhrases.GetEnumerator()) {

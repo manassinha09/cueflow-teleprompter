@@ -677,7 +677,9 @@ internal class CameraPreview(
         speech: SpeechFollower?,
         recordingFolder: RecordingFolder?,
         microphoneInput: MicrophoneInput,
-        onStarted: (VideoMode) -> Unit,
+        nameStyle: RecordingNameStyle,
+        scriptTitle: String?,
+        onStarted: (VideoMode, Long) -> Unit,
         onMicrophoneRoute: (String) -> Unit,
         onMicrophoneInterrupted: () -> Unit,
         onFinished: (Result<SavedTake>) -> Unit,
@@ -692,6 +694,7 @@ internal class CameraPreview(
             lateinit var take: TakeRecorder
             take = TakeRecorder(
                 context.applicationContext, selected, recordingRotation(selected), speech, recordingFolder, microphoneInput,
+                nameStyle, scriptTitle,
                 onMicrophoneRoute = onMicrophoneRoute,
                 onMicrophoneInterrupted = {
                     if (recorder === take) {
@@ -702,8 +705,7 @@ internal class CameraPreview(
                 onSurface = { surface ->
                     if (recorder === take && active) {
                         configure(surface, selected) {
-                            take.startCapture()
-                            onStarted(selected)
+                            onStarted(selected, take.startCapture())
                         }
                     } else {
                         take.stop()

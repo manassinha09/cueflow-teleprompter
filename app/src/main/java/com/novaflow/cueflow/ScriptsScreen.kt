@@ -24,6 +24,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -55,6 +57,8 @@ import java.util.UUID
 @Composable
 internal fun ScriptsScreen(
     library: ScriptLibrary,
+    sort: ScriptSort,
+    onSortChange: (ScriptSort) -> Unit,
     onChange: (ScriptLibrary) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -63,6 +67,7 @@ internal fun ScriptsScreen(
     var title by rememberSaveable { mutableStateOf("") }
     var markdown by rememberSaveable { mutableStateOf("") }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val sortedScripts = remember(library.scripts, sort) { sort.sorted(library.scripts) }
     val dark = isSystemInDarkTheme()
     val deleteColor = if (dark) Color(0xFFFF8580) else Color(0xFFB71C1C)
     val deleteButtonColors = ButtonDefaults.buttonColors(
@@ -101,7 +106,16 @@ internal fun ScriptsScreen(
                         Button(
                             enabled = title.isNotBlank() && markdown.isNotBlank(),
                             onClick = {
-                                val script = SavedScript(editingId ?: UUID.randomUUID().toString(), title.trim(), markdown)
+                                val previous = library.scripts.firstOrNull { it.id == editingId }
+                                val savedTitle = title.trim()
+                                val script = if (previous?.title == savedTitle && previous.markdown == markdown) {
+                                    previous
+                                } else {
+                                    SavedScript(
+                                        editingId ?: UUID.randomUUID().toString(), savedTitle, markdown,
+                                        modifiedAt = System.currentTimeMillis(),
+                                    )
+                                }
                                 val scripts = if (editingId == null) library.scripts + script
                                 else library.scripts.map { if (it.id == script.id) script else it }
                                 onChange(ScriptLibrary(scripts, library.selectedId ?: script.id))
@@ -163,7 +177,24 @@ internal fun ScriptsScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(library.scripts, key = { it.id }) { script ->
+                    item {
+                        Box {
+                            var expanded by remember { mutableStateOf(false) }
+                            TextButton(onClick = { expanded = true }) {
+                                Text("Sort by ${sort.label.replaceFirstChar { it.lowercase() }}")
+                                Icon(painterResource(R.drawable.ic_chevron_down), contentDescription = null)
+                            }
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                ScriptSort.entries.forEach { order ->
+                                    DropdownMenuItem(text = { Text(order.label) }, onClick = {
+                                        onSortChange(order)
+                                        expanded = false
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    items(sortedScripts, key = { it.id }) { script ->
                         ScriptCard(
                             script,
                             selected = script.id == library.selectedId,

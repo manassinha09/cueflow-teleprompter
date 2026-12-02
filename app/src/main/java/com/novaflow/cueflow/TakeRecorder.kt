@@ -14,7 +14,6 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
 import android.net.Uri
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -23,6 +22,8 @@ import android.view.Surface
 import java.io.FileDescriptor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.LocalDateTime
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -68,6 +69,8 @@ internal class TakeRecorder(
     private val speech: SpeechFollower?,
     private val recordingFolder: RecordingFolder?,
     private val microphoneInput: MicrophoneInput,
+    private val nameStyle: RecordingNameStyle,
+    private val scriptTitle: String?,
     private val onMicrophoneRoute: (String) -> Unit,
     private val onMicrophoneInterrupted: () -> Unit,
     private val onSurface: (Surface) -> Unit,
@@ -79,14 +82,17 @@ internal class TakeRecorder(
     @Volatile private var stopping = false
     @Volatile private var stopReason: Throwable? = null
     @Volatile private var epochNs = 0L
+    private lateinit var startedAt: LocalDateTime
 
     fun prepare() {
         Thread({ record() }, "CueFlow recorder").start()
     }
 
-    fun startCapture() {
+    fun startCapture(): Long {
+        startedAt = LocalDateTime.now()
         epochNs = System.nanoTime()
         cameraReady.countDown()
+        return epochNs
     }
 
     fun stop(reason: Throwable? = null, waitForCamera: Boolean = false) {
@@ -108,7 +114,6 @@ internal class TakeRecorder(
         var pendingUri: Uri? = null
         val resolver = context.contentResolver
         val audioManager = context.getSystemService(AudioManager::class.java)
-        val fileName = "CueFlow-${System.currentTimeMillis()}.mp4"
         val finalized = runCatching {
             val (videoCodec, videoSurface) = try {
                 val format = mode.encoderFormat()
@@ -139,9 +144,9 @@ internal class TakeRecorder(
             audioCodec.start()
 
             val uri = checkNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.DISPLAY_NAME, "CueFlow-pending-${UUID.randomUUID()}.mp4")
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/CueFlow")
+                put(MediaStore.Video.Media.RELATIVE_PATH, DEFAULT_RECORDING_FOLDER)
                 put(MediaStore.Video.Media.IS_PENDING, 1)
             })) { "Could not create a video file." }
             pendingUri = uri
@@ -260,6 +265,7 @@ internal class TakeRecorder(
         muxer?.release()
 
         val result = finalized.mapCatching { uri ->
+            val fileName = recordingName(nameStyle, startedAt, scriptTitle)
             val folder = recordingFolder
             if (folder != null) {
                 val destination = runCatching { folder.copyRecording(resolver, uri, fileName) }.getOrNull()
@@ -269,6 +275,7 @@ internal class TakeRecorder(
                 }
             }
             check(resolver.update(uri, ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, defaultRecordingName(resolver, fileName))
                 put(MediaStore.Video.Media.IS_PENDING, 0)
             }, null, null) == 1) { "Could not publish the video." }
             SavedTake(uri, DEFAULT_RECORDING_FOLDER, usedFallback = folder != null, microphoneInterrupted = microphoneInterrupted)

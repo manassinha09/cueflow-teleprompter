@@ -2,10 +2,37 @@ package com.novaflow.cueflow
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.MediaStore.Video.Media
+import java.util.Locale
 
 internal const val DEFAULT_RECORDING_FOLDER = "Movies/CueFlow"
+
+private fun chooseRecordingName(name: String, listNames: () -> Cursor?): String {
+    val existing = try {
+        listNames()?.use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0).lowercase(Locale.ROOT)) }
+        }.orEmpty()
+    } catch (_: RuntimeException) {
+        // Some providers support creating a file without listing its siblings.
+        // In that case let the provider resolve collisions when it creates the document.
+        return name
+    }
+    return availableRecordingName(name, existing)
+}
+
+internal fun defaultRecordingName(resolver: ContentResolver, name: String): String {
+    return chooseRecordingName(name) {
+        resolver.query(
+            Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), arrayOf(Media.DISPLAY_NAME),
+            "${Media.RELATIVE_PATH} = ? AND ${Media.DISPLAY_NAME} LIKE ?",
+            arrayOf("$DEFAULT_RECORDING_FOLDER/", "${name.removeSuffix(".mp4")}%"), null,
+        )
+    }
+}
 
 internal data class SavedTake(
     val uri: Uri,
@@ -16,8 +43,12 @@ internal data class SavedTake(
 
 internal data class RecordingFolder(val uri: Uri, val name: String) {
     fun copyRecording(resolver: ContentResolver, source: Uri, fileName: String): Uri {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+        val name = chooseRecordingName(fileName) {
+            resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+        }
         val target = checkNotNull(
-            DocumentsContract.createDocument(resolver, folderDocument(uri), "video/mp4", fileName)
+            DocumentsContract.createDocument(resolver, folderDocument(uri), "video/mp4", name)
         ) { "Could not create a file in the recording folder." }
         try {
             checkNotNull(resolver.openInputStream(source)).use { input ->
